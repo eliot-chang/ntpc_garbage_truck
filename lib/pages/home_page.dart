@@ -108,6 +108,8 @@ class _HomePageState extends State<HomePage> {
   int _selectedWeekday = DateTime.now().weekday;
   TimePeriod _selectedPeriod = _defaultPeriod();
   final Set<String> _selectedRouteIds = {};
+  final Set<String> _hiddenRouteIds = {};
+  String? _focusedLineId;
   LatLng _pinPosition = _defaultPosition;
 
   // 全域靜態高 DPR Icon 快取（依主題與 DPR 區分）
@@ -488,6 +490,9 @@ class _HomePageState extends State<HomePage> {
     _currentZoom = 16.5;
     _selectedCity = stop.city.isNotEmpty ? stop.city : _selectedCity;
     _selectedPeriod = _periodFromRoute(stop.lineName, [stop]);
+    // 從「我的最愛」跳轉時自動進入該路線降噪模式，只顯示此路線不受其他路線干擾
+    _focusedLineId = stop.lineId;
+    _hiddenRouteIds.clear();
 
     final now = DateTime.now();
     if (!stop.hasServiceOnWeekday(_selectedWeekday)) {
@@ -736,12 +741,14 @@ class _HomePageState extends State<HomePage> {
       _pinPosition = center;
       _currentZoom = zoom;
 
-      // 跨城市時自動切換
-      final newCity = _detectCityFromData(center);
-      if (newCity != _citySource) {
-        _citySource = newCity;
-        _refreshCityList();
-        _loadTruckLocations();
+      // 降噪鎖定單一路線時，滑動不跨市切換，避免追蹤跨橋路線時被切走
+      if (_focusedLineId == null) {
+        final newCity = _detectCityFromData(center);
+        if (newCity != _citySource) {
+          _citySource = newCity;
+          _refreshCityList();
+          _loadTruckLocations();
+        }
       }
 
       _autoSelectCity();
@@ -765,9 +772,11 @@ class _HomePageState extends State<HomePage> {
     return LatLng(sumLat / count, sumLng / count);
   }
 
-  /// 切換縣市下拉：實際飛轉鏡頭到目標城市
+  /// 切換縣市下拉：實際飛轉鏡頭到目標城市（同時離開降噪鎖定）
   void _onCitySourceChanged(CitySource? city) {
     if (city == null || city == _citySource) return;
+    _focusedLineId = null;
+    _hiddenRouteIds.clear();
     _citySource = city;
     _refreshCityList();
     _selectedCity = null;
@@ -789,9 +798,11 @@ class _HomePageState extends State<HomePage> {
     _loadTruckLocations();
   }
 
-  /// 切換行政區下拉：實際飛轉鏡頭至該行政區中心
+  /// 切換行政區下拉：實際飛轉鏡頭至該行政區中心（同時離開降噪鎖定）
   void _onDistrictChanged(String? district) {
     if (district == null || district == _selectedCity) return;
+    _focusedLineId = null;
+    _hiddenRouteIds.clear();
     _selectedCity = district;
     final centroid = _centroidForDistrict(district, _allStops);
     if (centroid != null) {
@@ -831,11 +842,26 @@ class _HomePageState extends State<HomePage> {
 
   void _updateVisibleRoutes() {
     final visibleRoutes = _computeVisibleRoutes();
-    _selectedRouteIds.retainAll(visibleRoutes.keys);
-    for (final key in visibleRoutes.keys) {
-      if (!_selectedRouteIds.contains(key)) _selectedRouteIds.add(key);
+    if (_focusedLineId != null) {
+      // 降噪模式：無論怎麼滑動地圖，只鎖定顯示該路線，不讓其他路線跑出來干擾
+      _selectedRouteIds
+        ..clear()
+        ..add(_focusedLineId!);
+    } else {
+      _selectedRouteIds.retainAll(visibleRoutes.keys);
+      for (final key in visibleRoutes.keys) {
+        if (!_hiddenRouteIds.contains(key)) {
+          _selectedRouteIds.add(key);
+        }
+      }
     }
     _rebuildMapData(precomputedRoutes: visibleRoutes);
+  }
+
+  void _exitFocusMode() {
+    _focusedLineId = null;
+    _hiddenRouteIds.clear();
+    _updateVisibleRoutes();
   }
 
   static double _distanceKm(LatLng a, LatLng b) {
@@ -961,25 +987,37 @@ class _HomePageState extends State<HomePage> {
   }
 
   Map<String, List<RouteStop>> _computeVisibleRoutes() {
-    if (_selectedCity == null) return {};
-    final nearbyStops = _currentIndex.queryRadius(
-      _pinPosition.latitude,
-      _pinPosition.longitude,
-      _radiusKm,
-    );
-    final grouped = <String, List<RouteStop>>{};
-    for (final stop in nearbyStops) {
-      grouped.putIfAbsent(stop.lineId, () => []).add(stop);
-    }
+    if (_selectedCity == null && _focusedLineId == null) return {};
     final filtered = <String, List<RouteStop>>{};
-    for (final entry in grouped.entries) {
-      final stops = entry.value;
-      if (stops.isEmpty) continue;
-      final period = _periodFromRoute(stops.first.lineName, stops);
-      if (period != _selectedPeriod) continue;
-      if (!stops.any((s) => s.hasServiceOnWeekday(_selectedWeekday))) continue;
-      stops.sort((a, b) => a.rank.compareTo(b.rank));
-      filtered[entry.key] = stops;
+
+    if (_selectedCity != null) {
+      final nearbyStops = _currentIndex.queryRadius(
+        _pinPosition.latitude,
+        _pinPosition.longitude,
+        _radiusKm,
+      );
+      final grouped = <String, List<RouteStop>>{};
+      for (final stop in nearbyStops) {
+        grouped.putIfAbsent(stop.lineId, () => []).add(stop);
+      }
+      for (final entry in grouped.entries) {
+        final stops = entry.value;
+        if (stops.isEmpty) continue;
+        final period = _periodFromRoute(stops.first.lineName, stops);
+        if (period != _selectedPeriod) continue;
+        if (!stops.any((s) => s.hasServiceOnWeekday(_selectedWeekday))) continue;
+        stops.sort((a, b) => a.rank.compareTo(b.rank));
+        filtered[entry.key] = stops;
+      }
+    }
+
+    // 降噪模式：完整保留鎖定路線的全部站點，滑動沿線查看時不會被 1km 裁切或消失
+    final focusedId = _focusedLineId;
+    if (focusedId != null) {
+      final fullLineStops = _currentStopsByLine[focusedId];
+      if (fullLineStops != null && fullLineStops.isNotEmpty) {
+        filtered[focusedId] = fullLineStops;
+      }
     }
     return filtered;
   }
@@ -1167,6 +1205,8 @@ class _HomePageState extends State<HomePage> {
                           onPressed: () {
                             _selectedWeekday = today;
                             _selectedPeriod = _defaultPeriod();
+                            _focusedLineId = null;
+                            _hiddenRouteIds.clear();
                             setSheetState(() {});
                             _updateVisibleRoutes();
                           },
@@ -1189,6 +1229,8 @@ class _HomePageState extends State<HomePage> {
                           borderRadius: BorderRadius.circular(12),
                           onTap: () {
                             _selectedWeekday = wd;
+                            _focusedLineId = null;
+                            _hiddenRouteIds.clear();
                             setSheetState(() {});
                             _updateVisibleRoutes();
                           },
@@ -1238,6 +1280,8 @@ class _HomePageState extends State<HomePage> {
                         selected: {_selectedPeriod},
                         onSelectionChanged: (v) {
                           _selectedPeriod = v.first;
+                          _focusedLineId = null;
+                          _hiddenRouteIds.clear();
                           setSheetState(() {});
                           _updateVisibleRoutes();
                         },
@@ -1304,9 +1348,7 @@ class _HomePageState extends State<HomePage> {
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
             final isFav = favService.isFavorite(stop.lineId, stop.rank);
-            final isOnlyThisRoute = _selectedRouteIds.length == 1 &&
-                _selectedRouteIds.contains(stop.lineId) &&
-                _cachedRouteKeys.length > 1;
+            final isOnlyThisRoute = _focusedLineId == stop.lineId;
 
             return SafeArea(
               child: Padding(
@@ -1570,8 +1612,8 @@ class _HomePageState extends State<HomePage> {
                             ?.copyWith(color: cs.onSurfaceVariant),
                       ),
 
-                    // ─── 行動列：單線聚焦 ───
-                    if (_cachedRouteKeys.length > 1) ...[
+                    // ─── 行動列：單線聚焦（降噪模式）───
+                    if (_cachedRouteKeys.length > 1 || isOnlyThisRoute) ...[
                       const SizedBox(height: 16),
                       SizedBox(
                         width: double.infinity,
@@ -1580,19 +1622,15 @@ class _HomePageState extends State<HomePage> {
                               ? Icons.layers
                               : Icons.filter_center_focus),
                           label: Text(
-                              isOnlyThisRoute ? '顯示全部附近路線' : '只看此路線（降噪）'),
+                              isOnlyThisRoute ? '離開降噪（顯示全部路線）' : '只看此路線（降噪）'),
                           onPressed: () {
                             if (isOnlyThisRoute) {
-                              _selectedRouteIds
-                                ..clear()
-                                ..addAll(_cachedRouteKeys);
+                              _exitFocusMode();
                             } else {
-                              _selectedRouteIds
-                                ..clear()
-                                ..add(stop.lineId);
+                              _focusedLineId = stop.lineId;
+                              _hiddenRouteIds.clear();
+                              _updateVisibleRoutes();
                             }
-                            _rebuildMapData(
-                                precomputedRoutes: _cachedVisibleRoutes);
                             Navigator.of(ctx).pop();
                           },
                         ),
@@ -1693,11 +1731,13 @@ class _HomePageState extends State<HomePage> {
             foregroundColor: cs.primary,
             onPressed: () async {
               await _getCurrentLocation();
-              final newCity = _detectCityFromData(_pinPosition);
-              if (newCity != _citySource) {
-                _citySource = newCity;
-                _refreshCityList();
-                _loadTruckLocations();
+              if (_focusedLineId == null) {
+                final newCity = _detectCityFromData(_pinPosition);
+                if (newCity != _citySource) {
+                  _citySource = newCity;
+                  _refreshCityList();
+                  _loadTruckLocations();
+                }
               }
               _autoSelectCity();
               _updateVisibleRoutes();
@@ -1912,9 +1952,14 @@ class _HomePageState extends State<HomePage> {
       );
     }
 
-    final keys = _cachedRouteKeys;
-    final showResetAll =
-        _selectedRouteIds.length < keys.length && keys.length > 1;
+    final keys = List<String>.from(_cachedRouteKeys);
+    // 降噪模式時把鎖定路線排在最前面，方便一眼辨識
+    if (_focusedLineId != null && keys.remove(_focusedLineId)) {
+      keys.insert(0, _focusedLineId!);
+    }
+    final isFocused = _focusedLineId != null;
+    final showResetAll = isFocused ||
+        (_selectedRouteIds.length < keys.length && keys.length > 1);
     final totalCount = keys.length + (showResetAll ? 1 : 0);
 
     return SizedBox(
@@ -1935,22 +1980,24 @@ class _HomePageState extends State<HomePage> {
           itemBuilder: (context, index) {
             if (showResetAll && index == 0) {
               return ActionChip(
+                avatar: isFocused
+                    ? Icon(Icons.close, size: 15, color: cs.onTertiaryContainer)
+                    : null,
                 label: Text(
-                  '全部顯示',
+                  isFocused ? '結束降噪' : '全部顯示',
                   style: textTheme.labelMedium?.copyWith(
-                    color: cs.onSecondaryContainer,
-                    fontWeight: FontWeight.w600,
+                    color: isFocused
+                        ? cs.onTertiaryContainer
+                        : cs.onSecondaryContainer,
+                    fontWeight: FontWeight.bold,
                   ),
                 ),
-                backgroundColor: cs.secondaryContainer,
+                backgroundColor: isFocused
+                    ? cs.tertiaryContainer
+                    : cs.secondaryContainer,
                 side: BorderSide.none,
                 visualDensity: VisualDensity.compact,
-                onPressed: () {
-                  _selectedRouteIds
-                    ..clear()
-                    ..addAll(keys);
-                  _rebuildMapData(precomputedRoutes: _cachedVisibleRoutes);
-                },
+                onPressed: _exitFocusMode,
               );
             }
 
@@ -1970,10 +2017,24 @@ class _HomePageState extends State<HomePage> {
               ),
               selected: sel,
               onSelected: (s) {
+                if (_focusedLineId != null) {
+                  if (id == _focusedLineId && !s) {
+                    // 取消勾選鎖定路線 → 退出降噪並恢復全部附近路線
+                    _exitFocusMode();
+                    return;
+                  }
+                  // 降噪中點擊其他路線 → 解除單線鎖定，並保留目前勾選組合
+                  _focusedLineId = null;
+                  _hiddenRouteIds
+                    ..clear()
+                    ..addAll(keys.where((k) => !_selectedRouteIds.contains(k)));
+                }
                 if (s) {
                   _selectedRouteIds.add(id);
+                  _hiddenRouteIds.remove(id);
                 } else {
                   _selectedRouteIds.remove(id);
+                  _hiddenRouteIds.add(id);
                 }
                 _rebuildMapData(precomputedRoutes: _cachedVisibleRoutes);
               },
