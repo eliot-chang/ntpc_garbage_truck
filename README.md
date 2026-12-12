@@ -1,191 +1,95 @@
 # 雙北垃圾車時刻表
 
-整合台北市與新北市政府開放資料的 Flutter Android App，讓你在地圖上即時掌握垃圾車路線、站點與車輛位置。
-
-> 出門倒垃圾不用再掐時間盯著路口 — 打開 App 就知道車子大概到哪了。
+> 整合台北市與新北市開放資料的 Flutter Android App——為了解決「政府網站難用、市區路線交錯看不清、跨市要切兩個 App」的日常痛點而設計。
 
 ---
 
-## ✨ 功能
+## 為什麼做這個 App？
 
-- 🗺️ **地圖檢視**：於 Google Maps 上顯示雙北 ~30,000 個收運站點與 10 條路線軌跡
-- 🚛 **車輛位置**：新北市即時 GPS、台北市依時刻表推估（UI 一致）
-- 📍 **GPS 自動偵測城市**：跨板橋 / 萬華邊界時自動切換資料來源
-- ⏰ **到站通知**：指定路線前 N 站推播提醒（可自訂）
-- ❤️ **最愛路線**：常用站點一鍵收藏
-- 🌓 **深色模式**：含 Google Maps dark style
-- 📶 **離線可用**：資料打包為 asset + SQLite 24h 快取，無網路也能查
+雙北生活圈的人常面臨三個很實際的倒垃圾困擾：
+1. **資料割裂**：台北市與新北市的開放資料格式完全不同（新北有即時 GPS 與星期欄位、台北無即時 GPS），住在跨市邊界（如板橋／萬華、永和／中正）常常得裝兩套工具。
+2. **路線過密、滑動易迷失**：都會區 1 公里內常交錯 5～8 條清運路線，傳統地圖把所有點全畫出來，不只遮住路名，一滑動路線顏色又跳動，根本認不出自己要追哪台車。
+3. **離線與速度問題**：政府 API 偶爾受限或逾時，每次開 App 重新拉 3 萬筆資料既慢又耗流量。
 
----
-
-## 📱 畫面預覽
-
-| 台北市（推估車輛位置） | 新北市（即時 GPS） | 我的最愛 |
-|:--:|:--:|:--:|
-| <img src="docs/screenshots/taipei-map.jpg" width="250"/> | <img src="docs/screenshots/ntpc-map.jpg" width="250"/> | <img src="docs/screenshots/favorites.jpg" width="250"/> |
-| 大安區臨江夜市一帶，紫/綠/藍三條路線。🚛 圖示依時刻表推估位置 | 板橋區車站周邊，多條路線交錯，箭頭標示行進方向 | 儲存的站點時刻，含星期 / 類別（垃圾、回收、廚餘） |
+這個專案的目標不只是把資料畫上地圖，而是打造一支**冷啟動秒開、單手好操作、視覺無障礙友善、且輕量（18 MB）**的日常工具。
 
 ---
 
-## 🧰 技術棧
+## 畫面預覽
 
-| 項目 | 版本 / 選擇 |
-|------|------------|
-| Framework | Flutter 3.41.6 / Dart 3.11.4 |
-| 目標平台 | Android 21+ |
-| 地圖 | `google_maps_flutter` ^2.10 |
-| 定位 | `geolocator` ^13.0 + `permission_handler` ^11.3 |
-| 快取 | `sqflite` ^2.4 + `shared_preferences` ^2.3 |
-| 通知 | `flutter_local_notifications` ^19.0 |
-| Icon | `flutter_launcher_icons` ^0.14 |
+| 新北市（即時 GPS 總覽） | 台北市（切換區域飛轉） | 站點詳情與週排程 | 單線降噪鎖定模式 |
+| :--: | :--: | :--: | :--: |
+| <img src="docs/screenshots/ntpc-map.jpg" width="210"/> | <img src="docs/screenshots/taipei-map.jpg" width="210"/> | <img src="docs/screenshots/stop-detail.jpg" width="210"/> | <img src="docs/screenshots/focus-mode.jpg" width="210"/> |
+| 精簡雙排篩選卡、固定路線配色、左下顯示即時 GPS 更新狀態 | 切換縣市／行政區自動飛轉地圖，誠實標示「時刻表推估」 | 點站點查看停留備註、週一至日排程、距離幾站與一鍵降噪 | 鎖定單一路線後任意拖曳不冒出干擾路線，完整沿線追蹤 |
 
 ---
 
-## 🏗️ 架構
+## 核心功能與使用體驗
 
-```
-lib/
-├── main.dart                         # Service 注入、主題切換
-├── models/                           # RouteStop / TruckLocation
-├── pages/
-│   ├── home_page.dart                # 主地圖頁（大部分邏輯）
-│   ├── favorites_page.dart
-│   └── settings_page.dart
-└── services/
-    ├── garbage_data_service.dart     # 統一資料服務（整合雙北）
-    ├── api_service.dart              # 新北市 API
-    ├── taipei_api_service.dart       # 台北市 API
-    ├── cache_service.dart            # SQLite 24h 快取
-    ├── csv_parser.dart               # 跨行引號 CSV 解析
-    ├── spatial_index.dart            # Grid 空間索引（O(n) → O(~100)）
-    ├── favorites_service.dart        # 最愛（ChangeNotifier）
-    ├── settings_service.dart
-    └── notification_service.dart
-```
-
-### 關鍵設計決策
-
-- **資料三層 fallback**：Asset（離線）→ API（即時）→ 記憶體快取
-- **空間索引**：地圖平移 / 縮放查詢附近站點，避免 O(26000) 暴力掃描
-- **快取 + 事件驅動重建**：`_cachedMarkers` / `_cachedPolylines` 僅在資料變化時重算，`build()` 只讀快取
-- **`ValueNotifier` 取代每秒 `setState`**：進度條動畫不觸發整棵 widget tree rebuild
-- **資料驅動城市偵測**：比較雙市 `findNearest()` 距離，避免矩形邊界誤判（例：新埔站雖在板橋區，但經緯度接近萬華）
-
-詳細設計歷程請見 [`DEVELOPMENT_NOTES.md`](./DEVELOPMENT_NOTES.md)。
+- **雙北無縫整合**：內建新北（~26,700 站）與台北（~4,000 站）完整資料，依 GPS 或地圖位置自動判斷城市，也可透過上方縣市／行政區選單一鍵飛轉。
+- **固定路線配色 ＋ 單線降噪鎖定**：每條路線依 ID 綁定固定色（移動地圖不跳色）；點選「**只看此路線（降噪）**」或從「**我的最愛**」跳轉後，會鎖定顯示該路線全線站點，拖曳地圖不會再跳出其他干擾路線。
+- **我的最愛與到站提醒**：收藏常用站點後自動計算倒數時間／下個收運日，點擊卡片直接跳轉地圖並進入降噪模式；支援自訂「車輛前 1～10 站」本地推播通知，移除最愛附 Undo 復原。
+- **誠實的狀態回饋**：明確區分「**即時 GPS（新北）**」與「**時刻表推估（台北）**」，左下膠囊即時顯示更新秒數並支援一鍵手動刷新。
+- **Material Design 3 ＋ 無障礙設計**：
+  - 支援 **系統／淺色／深色** 三段主題與 Google Maps 深色樣式，深色模式下路線色自動提亮維持 WCAG AA 對比度。
+  - 紅綠色覺友善：服務類別採「圖示＋文字」（垃圾／回收／廚餘），搭配單線降噪與固定色減少辨識負擔。
+  - 篩選控制項採 44dp+ 合規觸控目標與大字體友善排版。
 
 ---
 
-## 🚀 在本機執行
+## 設計與工程規劃亮點
 
-### 1. 前置需求
+這份專案在效能、體積與架構上做過多輪取捨與實測優化：
 
-- Flutter SDK 3.41+
-- Android SDK（含 API 21+ platform & build-tools）
-- Google Maps API Key（[申請教學](https://developers.google.com/maps/documentation/android-sdk/get-api-key)）
+| 面向 | 遭遇的問題 | 設計決策 | 實測成果 |
+| :--- | :--- | :--- | :--- |
+| **地圖渲染與查詢效能** | 3 萬筆站點逐筆計算距離，拖曳卡頓 > 2s；每兩站建一條 `Polyline` 塞爆原生層 | 自建 Grid `SpatialIndex`（免 `sqrt` 平面近似）＋預建 `O(1)` 路線索引＋合併連續同狀態折線＋`IndexedStack` 保留地圖狀態 | 拖曳回饋 **< 100ms**；原生 `Polyline` 數降 **~90%**；切 Tab 秒回地圖 |
+| **App 體積與快取瘦身** | 未分架構 APK 49 MB；SQLite 存未壓縮 JSON 膨脹至 25 MB | `--split-per-abi --obfuscate`、R8 資源／語系縮減、WebP 圖示；SQLite 升級精簡 bitmask + Isolate `gzip` BLOB 並自動 `VACUUM` | `arm64` Release APK **18.1 MB**；本地快取 **25 MB → 0.56 MB（-97.7%）** |
+| **跨市邊界判定** | 單純用經緯度矩形切分，會把板橋新埔站誤判為萬華 | 同時對雙市 `SpatialIndex` 執行 `findNearest()` 比較最近站點距離 | 跨橋邊界切換準確，無硬編碼地理多邊形維護成本 |
+| **離線韌性與流暢度** | 政府開放資料 API 有 WAF 或偶發逾時；主執行緒解析 4 MB CSV 會掉幀 | 採 **SQLite 壓縮快取 → 內建 Asset → 線上 API** 三層降級；CSV 與 gzip 解析全移至背景 Isolate | 飛航模式完整可用，冷啟動與背景刷新不阻塞 UI |
 
-### 2. 取得 API Key 並設定
+---
+
+## 快速開始（下載安裝或自行建置）
+
+### 方式一：從原始碼建置安裝到 Android 手機
+
+**前置需求**：Flutter 3.41+、Android SDK（API 21+）、Google Maps API Key（[申請指南](https://developers.google.com/maps/documentation/android-sdk/get-api-key)）。
 
 ```bash
+# 1. Clone 專案並建立本機設定檔（已 .gitignore，不會外洩金鑰）
+git clone https://github.com/eliot-chang/ntpc_garbage_truck.git
+cd ntpc_garbage_truck
 cp android/local.properties.example android/local.properties
-```
+# 編輯 android/local.properties 填入 MAPS_API_KEY=...
 
-編輯 `android/local.properties`，填入你的 key：
-
-```properties
-sdk.dir=/path/to/your/Android/sdk
-flutter.sdk=/path/to/your/flutter
-MAPS_API_KEY=AIza...你的_key
-```
-
-> 🔒 `local.properties` 已在 `.gitignore`，不會被提交。
-
-**建議在 Google Cloud Console 設定限制**：
-- 應用程式限制：Android app + package name `com.ntpc.ntpc_garbage_truck` + 你的 SHA-1
-- API 限制：只允許 Maps SDK for Android
-
-取得 debug SHA-1：
-
-```bash
-keytool -list -v -keystore ~/.android/debug.keystore \
-  -alias androiddebugkey -storepass android | grep SHA1
-```
-
-### 3. 安裝 dependencies
-
-```bash
+# 2. 安裝依賴並打包輕量單架構 Release APK（約 18 MB）
 flutter pub get
+flutter build apk --release --split-per-abi --obfuscate --split-debug-info=build/debug-info
+
+# 3. 安裝至實機（現代 Android 手機適用 arm64-v8a）
+adb install -r build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 ```
 
-### 4. 執行
+> **安全建議**：請於 Google Cloud Console 將 API Key 限制為「Android 應用程式（`com.ntpc.ntpc_garbage_truck` + 你的簽章 SHA-1）」並僅勾選 **Maps SDK for Android**。
 
-```bash
-# 實機（建議）
-flutter run --profile
+### 方式二：如何延伸擴充（例如新增其他縣市）
 
-# 模擬器（必須關 Impeller，否則 Google Maps 會 crash）
-flutter run -d emulator-5554 --no-enable-impeller
-```
-
-### 5. 打包 Release APK
-
-```bash
-flutter build apk --release
-# 產出：build/app/outputs/flutter-apk/app-release.apk
-```
-
-安裝到實機：
-
-```bash
-adb install -r build/app/outputs/flutter-apk/app-release.apk
-```
+本專案已將「資料來源」與「地圖／空間索引／UI」解耦，擴充新縣市只需 3 步：
+1. 在 `lib/services/` 新增該縣市 Service，將開放資料轉換為統一的 `RouteStop` 模型（支援 CSV / JSON）。
+2. 在 `CitySource` 與 `GarbageDataService` 註冊新來源，並將離線快照放入 `assets/`。
+3. 在 `HomePage` 掛上新的 `SpatialIndex` 與 `stopsByLine` 索引，其餘的自動跨市切換、固定配色、單線降噪與最愛通知皆會自動繼承。
 
 ---
 
-## 🗂️ 資料來源
+## 資料來源與已知限制
 
-| 城市 | 來源 | 備註 |
-|------|------|------|
-| 新北市 | [data.ntpc.gov.tw](https://data.ntpc.gov.tw/) | JSON endpoint 有 WAF，改用 CSV |
-| 台北市 | [data.taipei](https://data.taipei/) | 無即時 GPS，車輛位置由時刻表推估 |
-
-資料已打包為 `assets/*.csv`（新北 ~26,700 筆、台北 ~4,000 筆），首次啟動即時可用；之後若 API 有更新，透過 SQLite 24h 快取機制背景更新。
+- **新北市**：[新北市政府資料開放平臺](https://data.ntpc.gov.tw/)（含即時車輛 GPS 與星期排程）
+- **台北市**：[臺北市政府資料大平臺](https://data.taipei/)（官方無即時 GPS，App 依時刻表推估並於介面明確標註；無星期欄位故預設週一至週六）
+- **平台支援**：目前專注於 Android（iOS 尚未設定 Maps API Key 與權限設定）
 
 ---
 
-## ⚠️ 已知限制
+## License
 
-- **僅支援 Android**：iOS 未測試（尚未申請 iOS Maps API Key）
-- **台北車輛位置為推估值**：因該市無即時 GPS API，僅依時刻表顯示「預估」位置
-- **模擬器需 `--no-enable-impeller`**：Impeller 渲染器與 Google Maps 在 Android Emulator 上不相容
-- **週日服務**：台北市資料無星期欄位，預設週一至週六，實際以當地公告為準
-
----
-
-## 🛠️ 開發指令
-
-```bash
-# 更新 App Icon（改圖後執行）
-dart run flutter_launcher_icons
-
-# 模擬器設定 GPS 位置（測試跨市切換用）
-adb -s emulator-5554 emu geo fix 121.4611 25.0143  # 捷運新埔站
-
-# 安全檢查 — 推 repo 前掃 API Key
-grep -rE "AIza|ghp_|sk_|Bearer" --exclude-dir=.git --exclude-dir=build .
-```
-
----
-
-## 📄 License
-
-MIT
-
----
-
-## 🙏 致謝
-
-- [新北市政府資料開放平台](https://data.ntpc.gov.tw/)
-- [臺北市政府資料開放平台](https://data.taipei/)
-- Flutter 及所有相依套件的開發者
-
-如果這個 App 幫到你，歡迎 Star ⭐ 或提 Issue 回饋 🐛
+MIT — 歡迎下載自用、Fork 擴充至其他縣市，或發 Issue／PR 交流。
