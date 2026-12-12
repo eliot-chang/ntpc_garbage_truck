@@ -6,22 +6,95 @@ const _dayLabels = ['一', '二', '三', '四', '五', '六', '日'];
 
 class FavoritesPage extends StatelessWidget {
   final FavoritesService favoritesService;
-  const FavoritesPage({super.key, required this.favoritesService});
+  final void Function(RouteStop stop)? onStopTap;
 
-  static bool _isStopPassed(RouteStop stop) {
-    final now = DateTime.now();
-    if (!stop.hasServiceOnWeekday(now.weekday)) return false;
-    final parts = stop.time.split(':');
-    if (parts.length != 2) return false;
+  const FavoritesPage({
+    super.key,
+    required this.favoritesService,
+    this.onStopTap,
+  });
+
+  static int? _timeToMinutes(String time) {
+    final parts = time.split(':');
+    if (parts.length != 2) return null;
     final h = int.tryParse(parts[0]);
     final m = int.tryParse(parts[1]);
-    if (h == null || m == null) return false;
-    return h * 60 + m < now.hour * 60 + now.minute;
+    if (h == null || m == null) return null;
+    return h * 60 + m;
+  }
+
+  /// 計算站點狀態與倒數文案（回傳：(badgeText, isUpcomingToday, isPassedToday, sortPriority)）
+  static ({String label, bool isUpcoming, bool isPassed, int sortKey})
+      _statusFor(RouteStop stop, DateTime now) {
+    final stopMin = _timeToMinutes(stop.time);
+    final nowMin = now.hour * 60 + now.minute;
+    final hasToday = stop.hasServiceOnWeekday(now.weekday);
+
+    if (hasToday && stopMin != null) {
+      final diff = stopMin - nowMin;
+      if (diff >= 0) {
+        final countdown = diff == 0
+            ? '● 即將到站'
+            : (diff < 60
+                ? '● 還有 $diff 分鐘'
+                : '● 還有 ${diff ~/ 60} 時 ${diff % 60} 分');
+        return (
+          label: countdown,
+          isUpcoming: true,
+          isPassed: false,
+          sortKey: diff,
+        );
+      }
+      return (
+        label: '✓ 今日已過站',
+        isUpcoming: false,
+        isPassed: true,
+        sortKey: 10000 + stopMin,
+      );
+    }
+
+    // 今日無收運：找下一個有收運的星期
+    for (int offset = 1; offset <= 7; offset++) {
+      final nextDay = ((now.weekday - 1 + offset) % 7) + 1;
+      if (stop.hasServiceOnWeekday(nextDay)) {
+        final dayLabel = offset == 1 ? '明日' : '週${_dayLabels[nextDay - 1]}';
+        return (
+          label: '△ $dayLabel收運',
+          isUpcoming: false,
+          isPassed: false,
+          sortKey: 20000 + offset * 1440 + (stopMin ?? 0),
+        );
+      }
+    }
+
+    return (
+      label: '△ 無排程',
+      isUpcoming: false,
+      isPassed: false,
+      sortKey: 99999,
+    );
+  }
+
+  void _removeWithUndo(BuildContext context, RouteStop stop) {
+    favoritesService.remove(stop.lineId, stop.rank);
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    messenger.showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        content: Text('已移除「${stop.name}」'),
+        action: SnackBarAction(
+          label: '復原',
+          onPressed: () => favoritesService.add(stop),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final cs = theme.colorScheme;
 
     return ListenableBuilder(
       listenable: favoritesService,
@@ -30,149 +103,257 @@ class FavoritesPage extends StatelessWidget {
 
         if (favorites.isEmpty) {
           return Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.favorite_border, size: 64, color: Colors.grey.shade300),
-                const SizedBox(height: 16),
-                Text('尚無最愛站點', style: TextStyle(fontSize: 18, color: Colors.grey.shade500)),
-                const SizedBox(height: 8),
-                Text('在地圖上點擊站點，按 ❤ 加入最愛',
-                    style: TextStyle(fontSize: 14, color: Colors.grey.shade400)),
-              ],
+            child: Padding(
+              padding: const EdgeInsets.all(32),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.favorite_border,
+                      size: 64, color: cs.outlineVariant),
+                  const SizedBox(height: 16),
+                  Text(
+                    '尚無最愛站點',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: cs.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    '在地圖上點擊任一站點，按愛心即可收藏並接收接近提醒',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
             ),
           );
         }
 
-        // 依時間排序（最早在最上面）
-        final sorted = List<RouteStop>.from(favorites)
-          ..sort((a, b) => a.time.compareTo(b.time));
+        final now = DateTime.now();
+        // 今日即將到站優先排最上面，接著依時間排序
+        final entries = favorites
+            .map((stop) => (stop: stop, status: _statusFor(stop, now)))
+            .toList()
+          ..sort((a, b) => a.status.sortKey.compareTo(b.status.sortKey));
 
         return ListView.separated(
-          padding: const EdgeInsets.all(12),
-          itemCount: sorted.length,
-          separatorBuilder: (_, __) => const SizedBox(height: 8),
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+          itemCount: entries.length,
+          separatorBuilder: (_, __) => const SizedBox(height: 10),
           itemBuilder: (context, index) {
-            final stop = sorted[index];
-            final passed = _isStopPassed(stop);
-            final services = stop.todayServices();
+            final stop = entries[index].stop;
+            final status = entries[index].status;
+            final services = stop.todayServices(now);
 
-            final isDark = theme.brightness == Brightness.dark;
+            final cardBg = status.isPassed
+                ? cs.surfaceContainerLow
+                : cs.surfaceContainerLowest;
+            final borderColor = status.isUpcoming
+                ? cs.primary.withValues(alpha: 0.35)
+                : cs.outlineVariant;
+
             return Card(
-              elevation: passed ? 0.5 : 2,
-              color: passed
-                  ? (isDark ? const Color(0xFF2C2C2C) : const Color(0xFFF0F0F0))
-                  : theme.cardColor,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // ─── 主要：時間 + 過站狀態 + 愛心 ───
-                    Row(
-                      children: [
-                        Text(
-                          stop.time,
-                          style: TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.bold,
-                            color: passed ? Colors.grey.shade400 : Colors.green.shade700,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: passed
-                                ? Colors.grey.shade200
-                                : Colors.green.shade50,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Text(
-                            passed ? '✓ 已過站' : '● 未到站',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: passed ? Colors.grey.shade500 : Colors.green.shade700,
-                              fontWeight: FontWeight.w500,
+              elevation: status.isPassed ? 0 : 1,
+              color: cardBg,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(color: borderColor, width: 1),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: onStopTap != null ? () => onStopTap!(stop) : null,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 8, 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // ─── 主要：時間 + 倒數／過站狀態 + 刪除鈕 ───
+                      Row(
+                        children: [
+                          Text(
+                            stop.time,
+                            style: theme.textTheme.headlineSmall?.copyWith(
+                              fontWeight: FontWeight.bold,
+                              color: status.isPassed
+                                  ? cs.onSurfaceVariant
+                                  : cs.primary,
+                              decoration: status.isPassed
+                                  ? TextDecoration.lineThrough
+                                  : null,
                             ),
                           ),
+                          const SizedBox(width: 10),
+                          Flexible(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: status.isUpcoming
+                                    ? cs.primaryContainer
+                                    : cs.surfaceContainerHighest,
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Text(
+                                status.label,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  color: status.isUpcoming
+                                      ? cs.onPrimaryContainer
+                                      : cs.onSurfaceVariant,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const Spacer(),
+                          IconButton(
+                            tooltip: '移除最愛',
+                            icon: Icon(Icons.favorite,
+                                color: cs.error, size: 22),
+                            onPressed: () => _removeWithUndo(context, stop),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+
+                      // ─── 站名 ───
+                      Text(
+                        stop.name,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          color: status.isPassed
+                              ? cs.onSurfaceVariant
+                              : cs.onSurface,
+                          fontWeight: FontWeight.w600,
                         ),
-                        const Spacer(),
-                        IconButton(
-                          icon: const Icon(Icons.favorite, color: Colors.red, size: 22),
-                          onPressed: () => favoritesService.remove(stop.lineId, stop.rank),
-                          visualDensity: VisualDensity.compact,
+                      ),
+                      const SizedBox(height: 2),
+
+                      // ─── 路線與行政區 ───
+                      Text(
+                        '${stop.lineName}・${stop.city}${stop.village.isNotEmpty ? ' ${stop.village}' : ''}',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                      if (stop.memo.trim().isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          '備註：${stop.memo.trim()}',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: cs.onSurfaceVariant,
+                          ),
                         ),
                       ],
-                    ),
-                    const SizedBox(height: 6),
+                      const SizedBox(height: 10),
 
-                    // ─── 次要：站名 ───
-                    Text(stop.name,
-                        style: TextStyle(
-                          fontSize: 15,
-                          color: passed ? Colors.grey.shade500 : theme.textTheme.bodyLarge?.color,
-                        )),
-                    const SizedBox(height: 2),
-
-                    // ─── 次要：路線名 ───
-                    Text('${stop.lineName}・${stop.city}',
-                        style: TextStyle(fontSize: 13, color: Colors.grey.shade500)),
-                    const SizedBox(height: 8),
-
-                    // ─── 次要：星期幾有服務 ───
-                    Row(
-                      children: List.generate(7, (i) {
-                        final weekday = i + 1; // 1=一 ... 7=日
-                        final hasService = stop.hasServiceOnWeekday(weekday);
-                        final isToday = weekday == DateTime.now().weekday;
-                        return Padding(
-                          padding: const EdgeInsets.only(right: 4),
-                          child: Container(
-                            width: 28,
-                            height: 28,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: hasService
-                                  ? (isToday ? Colors.green.shade600 : Colors.green.shade100)
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(
-                                color: isToday
-                                    ? Colors.green.shade600
-                                    : (hasService ? Colors.green.shade200 : Colors.grey.shade300),
-                                width: isToday ? 2 : 1,
-                              ),
-                            ),
-                            child: Text(
-                              _dayLabels[i],
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: isToday ? FontWeight.bold : FontWeight.normal,
+                      // ─── 週一至週日收運排程（WCAG AA 高對比）───
+                      Row(
+                        children: List.generate(7, (i) {
+                          final weekday = i + 1;
+                          final hasService = stop.hasServiceOnWeekday(weekday);
+                          final isToday = weekday == now.weekday;
+                          return Padding(
+                            padding: const EdgeInsets.only(right: 5),
+                            child: Container(
+                              width: 30,
+                              height: 30,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
                                 color: hasService
-                                    ? (isToday ? Colors.white : Colors.green.shade800)
-                                    : Colors.grey.shade400,
+                                    ? (isToday
+                                        ? cs.primary
+                                        : cs.secondaryContainer)
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: isToday
+                                      ? cs.primary
+                                      : (hasService
+                                          ? cs.outline.withValues(alpha: 0.4)
+                                          : cs.outlineVariant),
+                                  width: isToday ? 2 : 1,
+                                ),
+                              ),
+                              child: Text(
+                                _dayLabels[i],
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  fontWeight: isToday || hasService
+                                      ? FontWeight.bold
+                                      : FontWeight.normal,
+                                  color: hasService
+                                      ? (isToday
+                                          ? cs.onPrimary
+                                          : cs.onSecondaryContainer)
+                                      : cs.onSurfaceVariant
+                                          .withValues(alpha: 0.55),
+                                ),
                               ),
                             ),
-                          ),
-                        );
-                      }),
-                    ),
-                    const SizedBox(height: 8),
+                          );
+                        }),
+                      ),
+                      const SizedBox(height: 10),
 
-                    // ─── 更次要：今日服務類型 ───
-                    if (services.isNotEmpty)
-                      Wrap(spacing: 6, children: [
-                        if (stop.isGarbageToday())
-                          _serviceChip('垃圾', Colors.green),
-                        if (stop.isRecyclingToday())
-                          _serviceChip('回收', Colors.blue),
-                        if (stop.isFoodScrapsToday())
-                          _serviceChip('廚餘', Colors.orange),
-                      ])
-                    else
-                      Text('今日無收運', style: TextStyle(fontSize: 12, color: Colors.grey.shade400)),
-                  ],
+                      // ─── 今日服務類型（圖示 + 文字，色覺友善）+ 地圖捷徑 ───
+                      Row(
+                        children: [
+                          Expanded(
+                            child: services.isNotEmpty
+                                ? Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    children: [
+                                      if (stop.isGarbageToday(now))
+                                        _serviceChip(context, '垃圾',
+                                            Icons.delete_outline, cs.primary),
+                                      if (stop.isRecyclingToday(now))
+                                        _serviceChip(
+                                            context,
+                                            '回收',
+                                            Icons.recycling,
+                                            cs.tertiary),
+                                      if (stop.isFoodScrapsToday(now))
+                                        _serviceChip(
+                                            context,
+                                            '廚餘',
+                                            Icons.compost,
+                                            cs.secondary),
+                                    ],
+                                  )
+                                : Text(
+                                    '今日無收運',
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: cs.onSurfaceVariant,
+                                    ),
+                                  ),
+                          ),
+                          if (onStopTap != null)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.map_outlined,
+                                      size: 16, color: cs.primary),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    '看地圖',
+                                    style: theme.textTheme.labelMedium
+                                        ?.copyWith(
+                                      color: cs.primary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
             );
@@ -182,15 +363,30 @@ class FavoritesPage extends StatelessWidget {
     );
   }
 
-  Widget _serviceChip(String label, Color color) {
+  Widget _serviceChip(
+      BuildContext context, String label, IconData icon, Color accent) {
+    final cs = Theme.of(context).colorScheme;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: color.withValues(alpha: 0.3)),
+        color: accent.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: accent.withValues(alpha: 0.45)),
       ),
-      child: Text(label, style: TextStyle(fontSize: 11, color: color, fontWeight: FontWeight.w500)),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: cs.onSurface),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: cs.onSurface,
+                  fontWeight: FontWeight.w600,
+                ),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -9,9 +9,13 @@ class SettingsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
     return ListenableBuilder(
       listenable: settingsService,
       builder: (context, _) {
+        final notifEnabled = settingsService.notificationsEnabled;
         return ListView(
           padding: const EdgeInsets.symmetric(vertical: 8),
           children: [
@@ -19,8 +23,8 @@ class SettingsPage extends StatelessWidget {
             _sectionHeader(context, '通知設定', Icons.notifications_outlined),
             SwitchListTile(
               title: const Text('啟用推播通知'),
-              subtitle: const Text('垃圾車接近最愛站點時通知'),
-              value: settingsService.notificationsEnabled,
+              subtitle: const Text('垃圾車接近最愛站點時發送提醒'),
+              value: notifEnabled,
               onChanged: (v) async {
                 if (v) {
                   final granted = await NotificationService().requestPermission();
@@ -28,95 +32,124 @@ class SettingsPage extends StatelessWidget {
                 }
                 settingsService.setNotificationsEnabled(v);
               },
-              activeColor: Colors.green,
             ),
-            ListTile(
-              enabled: settingsService.notificationsEnabled,
-              title: const Text('提前通知站數'),
-              subtitle: Text(
-                '車輛到達前 ${settingsService.stopsBeforeArrival} 站時通知',
-                style: TextStyle(
-                  color: settingsService.notificationsEnabled
-                      ? null
-                      : Colors.grey.shade400,
-                ),
-              ),
-              trailing: SizedBox(
-                width: 200,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text('${settingsService.stopsBeforeArrival}',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                          color: settingsService.notificationsEnabled
-                              ? Colors.green
-                              : Colors.grey.shade400,
-                        )),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Slider(
-                        value: settingsService.stopsBeforeArrival.toDouble(),
-                        min: 1,
-                        max: 10,
-                        divisions: 9,
-                        label: '${settingsService.stopsBeforeArrival} 站',
-                        activeColor: Colors.green,
-                        onChanged: settingsService.notificationsEnabled
-                            ? (v) => settingsService.setStopsBeforeArrival(v.round())
-                            : null,
+            // 全寬 Slider 版面（符合 M3 / HIG，避免大字體或窄螢幕擠壓）
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '提前通知站數',
+                          style: textTheme.bodyLarge?.copyWith(
+                            color: notifEnabled
+                                ? cs.onSurface
+                                : cs.onSurface.withValues(alpha: 0.38),
+                          ),
+                        ),
                       ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: notifEnabled
+                              ? cs.primaryContainer
+                              : cs.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(
+                          '前 ${settingsService.stopsBeforeArrival} 站',
+                          style: textTheme.labelLarge?.copyWith(
+                            fontWeight: FontWeight.bold,
+                            color: notifEnabled
+                                ? cs.onPrimaryContainer
+                                : cs.onSurfaceVariant.withValues(alpha: 0.6),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '車輛距離最愛站點 ${settingsService.stopsBeforeArrival} 站以內時提醒',
+                    style: textTheme.bodySmall?.copyWith(
+                      color: notifEnabled
+                          ? cs.onSurfaceVariant
+                          : cs.onSurfaceVariant.withValues(alpha: 0.5),
                     ),
-                  ],
-                ),
+                  ),
+                  Slider(
+                    value: settingsService.stopsBeforeArrival.toDouble(),
+                    min: 1,
+                    max: 10,
+                    divisions: 9,
+                    label: '${settingsService.stopsBeforeArrival} 站',
+                    onChanged: notifEnabled
+                        ? (v) => settingsService.setStopsBeforeArrival(v.round())
+                        : null,
+                  ),
+                ],
               ),
             ),
-            const Divider(height: 32),
+            const Divider(height: 24),
 
             // ─── 外觀設定 ───
             _sectionHeader(context, '外觀', Icons.palette_outlined),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Row(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('主題模式', style: TextStyle(fontSize: 16)),
-                  const Spacer(),
-                  SegmentedButton<bool>(
-                    segments: const [
-                      ButtonSegment(
-                        value: false,
-                        icon: Icon(Icons.light_mode, size: 18),
-                        label: Text('淺色'),
-                      ),
-                      ButtonSegment(
-                        value: true,
-                        icon: Icon(Icons.dark_mode, size: 18),
-                        label: Text('深色'),
-                      ),
-                    ],
-                    selected: {settingsService.darkMode},
-                    onSelectionChanged: (v) => settingsService.setDarkMode(v.first),
-                    style: SegmentedButton.styleFrom(
-                      selectedBackgroundColor: Colors.green.shade100,
-                      selectedForegroundColor: Colors.green.shade800,
+                  Text('主題模式', style: textTheme.bodyLarge),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<ThemeMode>(
+                      segments: const [
+                        ButtonSegment(
+                          value: ThemeMode.system,
+                          icon: Icon(Icons.brightness_auto, size: 18),
+                          label: Text('系統'),
+                        ),
+                        ButtonSegment(
+                          value: ThemeMode.light,
+                          icon: Icon(Icons.light_mode, size: 18),
+                          label: Text('淺色'),
+                        ),
+                        ButtonSegment(
+                          value: ThemeMode.dark,
+                          icon: Icon(Icons.dark_mode, size: 18),
+                          label: Text('深色'),
+                        ),
+                      ],
+                      selected: {settingsService.themeMode},
+                      onSelectionChanged: (v) =>
+                          settingsService.setThemeMode(v.first),
                     ),
                   ),
                 ],
               ),
             ),
-            const Divider(height: 32),
+            const Divider(height: 24),
 
             // ─── 儲存空間 ───
             _sectionHeader(context, '儲存空間', Icons.storage_outlined),
             const _CacheTile(),
-            const Divider(height: 32),
+            const Divider(height: 24),
 
             // ─── 關於 ───
             _sectionHeader(context, '關於', Icons.info_outlined),
             const ListTile(
-              title: Text('新北市垃圾車時刻表'),
-              subtitle: Text('版本 1.0.2\n資料來源：新北市政府開放資料平臺'),
+              title: Text('雙北垃圾車時刻表'),
+              subtitle: Text(
+                '版本 1.1.0\n'
+                '資料來源：新北市政府開放資料平臺、臺北市政府資料大平臺\n'
+                '※ 新北市提供即時 GPS 位置；台北市依官方時刻表推估車輛位置',
+              ),
+              isThreeLine: true,
             ),
           ],
         );
@@ -125,18 +158,20 @@ class SettingsPage extends StatelessWidget {
   }
 
   Widget _sectionHeader(BuildContext context, String title, IconData icon) {
+    final cs = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
       child: Row(
         children: [
-          Icon(icon, size: 20, color: Colors.green.shade700),
+          Icon(icon, size: 18, color: cs.primary),
           const SizedBox(width: 8),
-          Text(title,
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.bold,
-                color: Colors.green.shade700,
-              )),
+          Text(
+            title,
+            style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  fontWeight: FontWeight.bold,
+                  color: cs.primary,
+                ),
+          ),
         ],
       ),
     );
