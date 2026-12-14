@@ -60,3 +60,6 @@ build/
 新北市垃圾清運車輛所在位置.csv
 *.zip
 *.dmg
+
+# Local custom notification audio (not committed to public repo)
+android/app/src/main/res/raw/truck_alert_sound.*

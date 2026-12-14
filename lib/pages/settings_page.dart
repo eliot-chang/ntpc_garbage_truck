@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../services/settings_service.dart';
 import '../services/notification_service.dart';
+import '../services/truck_alert_service.dart';
 import '../services/cache_service.dart';
 
 class SettingsPage extends StatelessWidget {
@@ -21,6 +22,25 @@ class SettingsPage extends StatelessWidget {
           children: [
             // ─── 通知設定 ───
             _sectionHeader(context, '通知設定', Icons.notifications_outlined),
+            ListTile(
+              title: const Text('到站提醒音效測試'),
+              subtitle: const Text('新北市單次到站提醒（前 3 站）：少女的祈禱＋震動'),
+              trailing: OutlinedButton.icon(
+                icon: const Icon(Icons.volume_up_outlined, size: 18),
+                label: const Text('試聽'),
+                onPressed: () async {
+                  final err = await TruckAlertService.instance.testAlert();
+                  if (err != null && context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        behavior: SnackBarBehavior.floating,
+                        content: Text(err),
+                      ),
+                    );
+                  }
+                },
+              ),
+            ),
             SwitchListTile(
               title: const Text('啟用推播通知'),
               subtitle: const Text('垃圾車接近最愛站點時發送提醒'),
@@ -145,7 +165,7 @@ class SettingsPage extends StatelessWidget {
             const ListTile(
               title: Text('雙北垃圾車時刻表'),
               subtitle: Text(
-                '版本 1.1.0\n'
+                '版本 1.2.0\n'
                 '資料來源：新北市政府開放資料平臺、臺北市政府資料大平臺\n'
                 '※ 新北市提供即時 GPS 位置；台北市依官方時刻表推估車輛位置',
               ),

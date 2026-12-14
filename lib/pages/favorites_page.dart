@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../models/route_stop.dart';
 import '../services/favorites_service.dart';
+import '../services/truck_alert_service.dart';
 
 const _dayLabels = ['一', '二', '三', '四', '五', '六', '日'];
 
@@ -91,15 +92,46 @@ class FavoritesPage extends StatelessWidget {
     );
   }
 
+  Future<void> _toggleStopAlert(BuildContext context, RouteStop stop) async {
+    final alert = TruckAlertService.instance;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+
+    if (alert.isTrackingStop(stop)) {
+      await alert.stopTracking();
+      if (!context.mounted) return;
+      messenger.showSnackBar(
+        const SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text('已取消到站提醒'),
+        ),
+      );
+      return;
+    }
+
+    final err = await alert.startTracking(stop);
+    if (!context.mounted) return;
+    messenger.showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        content: Text(
+          err ?? '已啟動單次到站提醒：${stop.lineName} 距 ${stop.name} 前 3 站時提醒您',
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
 
     return ListenableBuilder(
-      listenable: favoritesService,
+      listenable:
+          Listenable.merge([favoritesService, TruckAlertService.instance]),
       builder: (context, _) {
         final favorites = favoritesService.favorites;
+        final alert = TruckAlertService.instance;
 
         if (favorites.isEmpty) {
           return Center(
@@ -139,14 +171,72 @@ class FavoritesPage extends StatelessWidget {
             .toList()
           ..sort((a, b) => a.status.sortKey.compareTo(b.status.sortKey));
 
+        final hasBanner = alert.isActive;
         return ListView.separated(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
-          itemCount: entries.length,
+          itemCount: entries.length + (hasBanner ? 1 : 0),
           separatorBuilder: (_, __) => const SizedBox(height: 10),
           itemBuilder: (context, index) {
-            final stop = entries[index].stop;
-            final status = entries[index].status;
+            if (hasBanner && index == 0) {
+              return Card(
+                elevation: 0,
+                color: cs.primaryContainer,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+                  child: Row(
+                    children: [
+                      Icon(Icons.notifications_active,
+                          color: cs.onPrimaryContainer),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              alert.stopsAway != null && alert.stopsAway! > 0
+                                  ? '到站提醒中：${alert.lineName ?? ''}（剩 ${alert.stopsAway} 站）'
+                                  : '到站提醒中：${alert.lineName ?? ''}（前 3 站）',
+                              style: theme.textTheme.labelLarge?.copyWith(
+                                color: cs.onPrimaryContainer,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            Text(
+                              alert.message.isNotEmpty
+                                  ? alert.message
+                                  : (alert.stopName ?? ''),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: cs.onPrimaryContainer
+                                    .withValues(alpha: 0.85),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          foregroundColor: cs.onPrimaryContainer,
+                        ),
+                        onPressed: () => alert.stopTracking(),
+                        child: const Text('取消'),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            final itemIndex = hasBanner ? index - 1 : index;
+            final stop = entries[itemIndex].stop;
+            final status = entries[itemIndex].status;
             final services = stop.todayServices(now);
+            final isNtpc = TruckAlertService.isNewTaipeiStop(stop);
+            final isTrackingThis = alert.isTrackingStop(stop);
 
             final cardBg = status.isPassed
                 ? cs.surfaceContainerLow
@@ -330,6 +420,37 @@ class FavoritesPage extends StatelessWidget {
                                     ),
                                   ),
                           ),
+                          if (isNtpc)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: FilledButton.tonalIcon(
+                                style: FilledButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 6),
+                                  backgroundColor: isTrackingThis
+                                      ? cs.primary
+                                      : cs.secondaryContainer,
+                                  foregroundColor: isTrackingThis
+                                      ? cs.onPrimary
+                                      : cs.onSecondaryContainer,
+                                ),
+                                icon: Icon(
+                                  isTrackingThis
+                                      ? Icons.notifications_active
+                                      : Icons.notifications_active_outlined,
+                                  size: 16,
+                                ),
+                                label: Text(
+                                  isTrackingThis ? '提醒中' : '到站提醒',
+                                  style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600),
+                                ),
+                                onPressed: () =>
+                                    _toggleStopAlert(context, stop),
+                              ),
+                            ),
                           if (onStopTap != null)
                             Padding(
                               padding: const EdgeInsets.only(right: 8),
