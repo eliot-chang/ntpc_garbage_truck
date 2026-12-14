@@ -9,6 +9,7 @@ import '../models/truck_location.dart';
 import '../services/favorites_service.dart';
 import '../services/settings_service.dart';
 import '../services/notification_service.dart';
+import '../services/truck_alert_service.dart';
 import '../services/garbage_data_service.dart';
 import '../services/spatial_index.dart';
 
@@ -574,6 +575,7 @@ class _HomePageState extends State<HomePage> {
       _taipeiIndex.build(_taipeiStops);
       _ntpcStopsByLine = _buildLineIndex(_ntpcStops);
       _taipeiStopsByLine = _buildLineIndex(_taipeiStops);
+      TruckAlertService.instance.registerNtpcStopsByLine(_ntpcStopsByLine);
 
       if (mounted) {
         setState(() {
@@ -1612,9 +1614,60 @@ class _HomePageState extends State<HomePage> {
                             ?.copyWith(color: cs.onSurfaceVariant),
                       ),
 
-                    // ─── 行動列：單線聚焦（降噪模式）───
-                    if (_cachedRouteKeys.length > 1 || isOnlyThisRoute) ...[
+                    // ─── 行動列：新北前 3 站震動提醒（單次）＋ 單線聚焦（降噪）───
+                    if (TruckAlertService.isNewTaipeiStop(stop)) ...[
                       const SizedBox(height: 16),
+                      ListenableBuilder(
+                        listenable: TruckAlertService.instance,
+                        builder: (_, __) {
+                          final alert = TruckAlertService.instance;
+                          final isTrackingThis = alert.isTrackingStop(stop);
+                          return SizedBox(
+                            width: double.infinity,
+                            child: isTrackingThis
+                                ? FilledButton.tonalIcon(
+                                    icon: const Icon(
+                                        Icons.notifications_off_outlined),
+                                    label: Text(alert.stopsAway != null &&
+                                            alert.stopsAway! > 0
+                                        ? '取消到站提醒（目前剩 ${alert.stopsAway} 站）'
+                                        : '取消到站提醒（追蹤中）'),
+                                    onPressed: () async {
+                                      await alert.stopTracking();
+                                      if (ctx.mounted) Navigator.of(ctx).pop();
+                                    },
+                                  )
+                                : FilledButton.icon(
+                                    icon: const Icon(
+                                        Icons.notifications_active_outlined),
+                                    label: const Text('到站提醒（單次）'),
+                                    onPressed: () async {
+                                      final err =
+                                          await alert.startTracking(stop);
+                                      if (!ctx.mounted) return;
+                                      Navigator.of(ctx).pop();
+                                      if (!mounted) return;
+                                      final messenger =
+                                          ScaffoldMessenger.of(context);
+                                      messenger.clearSnackBars();
+                                      messenger.showSnackBar(
+                                        SnackBar(
+                                          behavior: SnackBarBehavior.floating,
+                                          content: Text(err ??
+                                              '已啟動單次到站提醒：${stop.lineName} 距 ${stop.name} 前 3 站時提醒您'),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                          );
+                        },
+                      ),
+                    ],
+                    if (_cachedRouteKeys.length > 1 || isOnlyThisRoute) ...[
+                      SizedBox(
+                          height: TruckAlertService.isNewTaipeiStop(stop)
+                              ? 8
+                              : 16),
                       SizedBox(
                         width: double.infinity,
                         child: FilledButton.tonalIcon(
@@ -1711,6 +1764,79 @@ class _HomePageState extends State<HomePage> {
 
         if (_isLoadingRoutes) _buildLoadingOverlay(),
         if (_errorMessage != null) _buildErrorBanner(topPadding),
+
+        // 單次等車震動追蹤中浮動提示條（位於左下狀態膠囊上方，不遮擋操作）
+        Positioned(
+          left: 12,
+          right: 84,
+          bottom: 66,
+          child: ListenableBuilder(
+            listenable: TruckAlertService.instance,
+            builder: (context, _) {
+              final alert = TruckAlertService.instance;
+              if (!alert.isActive) return const SizedBox.shrink();
+              return Material(
+                elevation: 3,
+                color: cs.primaryContainer,
+                borderRadius: BorderRadius.circular(14),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+                  child: Row(
+                    children: [
+                      Icon(Icons.notifications_active,
+                          size: 18, color: cs.onPrimaryContainer),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              alert.stopsAway != null && alert.stopsAway! > 0
+                                  ? '到站提醒：${alert.lineName ?? ''}・剩 ${alert.stopsAway} 站'
+                                  : '到站提醒：${alert.lineName ?? ''}（前 3 站）',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .labelLarge
+                                  ?.copyWith(
+                                    color: cs.onPrimaryContainer,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                            ),
+                            Text(
+                              alert.message.isNotEmpty
+                                  ? alert.message
+                                  : (alert.stopName ?? ''),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(
+                                    color: cs.onPrimaryContainer
+                                        .withValues(alpha: 0.85),
+                                  ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          foregroundColor: cs.onPrimaryContainer,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: () => alert.stopTracking(),
+                        child: const Text('取消'),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
 
         // 左下角：誠實資料狀態＋手動刷新膠囊（取代無語意 3px 進度條）
         if (!_isLoadingRoutes)

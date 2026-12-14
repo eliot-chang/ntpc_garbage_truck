@@ -6,6 +6,7 @@ import 'pages/settings_page.dart';
 import 'services/favorites_service.dart';
 import 'services/settings_service.dart';
 import 'services/notification_service.dart';
+import 'services/truck_alert_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -19,6 +20,7 @@ void main() async {
 
   final notificationService = NotificationService();
   await notificationService.init();
+  await TruckAlertService.instance.syncStatus();
 
   runApp(MyApp(
     favoritesService: favoritesService,
